@@ -1,6 +1,6 @@
 # Balkan Radio for Windows
 
-The desktop version of the [Balkan Radio](https://github.com/BeliVukOF/BalkanRadio) Android app, written in Rust. 73 stations from 8 regions, no ads, no accounts, no tracking.
+The desktop version of the [Balkan Radio](https://github.com/BeliVukOF/BalkanRadio) Android app, written in Rust. 72 stations from 8 regions, no ads, no accounts, no tracking.
 
 - Favorites, search, regions, song names and a sleep timer
 - Four designs (Classic, Modern, Cyberpunk, Abstract), each light and dark
