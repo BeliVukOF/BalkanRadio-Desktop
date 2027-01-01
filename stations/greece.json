@@ -1,0 +1,18 @@
+[
+  { "name": "Plus Radio", "streamUrl": "https://eco.onestreaming.com/proxy/plusradio/stream", "region": "Greece" },
+  { "name": "RadioBoss", "streamUrl": "http://168.119.74.185:8150/live", "region": "Greece" },
+  { "name": "Trelown", "streamUrl": "http://i2.streams.ovh:7109/stream", "region": "Greece" },
+  { "name": "Kiss FM", "streamUrl": "https://kissfm.live24.gr/kissfmathens", "region": "Greece" },
+  { "name": "Radio IN", "streamUrl": "https://rdst.win:48383/stream", "region": "Greece" },
+  { "name": "Art FM", "streamUrl": "https://i2.streams.ovh:2200/ssl/artfm?mp=/stream", "region": "Greece" },
+  { "name": "Rythmos", "streamUrl": "https://rythmos.live24.gr/rythmos", "region": "Greece" },
+  { "name": "Melodia FM", "streamUrl": "https://stream.rcs.revma.com/8tdwa6ez1duvv", "region": "Greece" },
+  { "name": "En Lefko", "streamUrl": "https://stream.rcs.revma.com/kwste9dz1duvv", "region": "Greece" },
+  { "name": "Easy FM", "streamUrl": "https://easy972.live24.gr/easy972", "region": "Greece" },
+  { "name": "Notes FM", "streamUrl": "https://netradio.live24.gr/stylfmathens", "region": "Greece" },
+  { "name": "Focus FM", "streamUrl": "https://ice.greekstream.net/focusfm", "region": "Greece" },
+  { "name": "Thessaloniki FM", "streamUrl": "https://eu7.fastcast4u.com/proxy/nmarog02?mp=/1", "region": "Greece" },
+  { "name": "Minore FM", "streamUrl": "https://eu3.fastcast4u.com/proxy/nmarog00?mp=%2F1", "region": "Greece" },
+  { "name": "Church Of Greece FM", "streamUrl": "https://fra-pioneer01.dedicateware.com:3555/stream", "region": "Greece" },
+  { "name": "Cosmo FM", "streamUrl": "https://eco.onestreaming.com/proxy/cosmoradio/stream", "region": "Greece" }
+]

@@ -1,0 +1,1 @@
+/* Keeps MinGW's default manifest out of the exe, see build.rs. */
