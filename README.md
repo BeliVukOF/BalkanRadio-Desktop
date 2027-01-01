@@ -2,7 +2,8 @@
 
 The desktop version of the [Balkan Radio](https://github.com/BeliVukOF/BalkanRadio) Android app, written in Rust. 72 stations from 8 regions, no ads, no accounts, no tracking.
 
-- Favorites, search, regions, song names and a sleep timer
+- Favorites, search, regions and a sleep timer
+- Song names on 42 stations, for the others the station does not publish them
 - Four designs (Classic, Modern, Cyberpunk, Abstract), each light and dark
 - The same 9 languages as the Android app
 - Tells you about new versions and installs them when you say so
@@ -17,6 +18,22 @@ Download `BalkanRadio-Setup-<version>.exe` from the [latest release](https://git
 **Windows N editions** ship without media components, so there is no sound until you add Microsoft's free Media Feature Pack: in Windows Settings search for **Optional features**, add **Media Feature Pack**, and restart. The installer tells you if this applies to your PC.
 
 Favorites and settings are in `%APPDATA%\BalkanRadio`. The uninstaller asks before deleting them and keeps them by default.
+
+## Stations
+
+| Region | Stations |
+|---|---|
+| Albania | 4 |
+| Bosnia | 4 |
+| Bulgaria | 2 |
+| Croatia | 10 |
+| Greece | 16 |
+| Macedonia | 11 |
+| Montenegro | 6 |
+| Serbia | 19 |
+| **Total** | **72** |
+
+The app reads its stations and the sources of the song names from the [Android project](https://github.com/BeliVukOF/BalkanRadio) each time it starts. A changed station or a wrong song name is fixed there, in `stations/` and `now_playing.json`, and reaches the app without a new version. Copies of both are built in, for a start without internet.
 
 ## Keyboard
 
@@ -52,7 +69,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 This runs the tests, builds the app and writes the installer to `dist\`. The version number comes from `Cargo.toml`.
 
-`stations/` and `now_playing.json` (where the song names come from) are the lists built into the app. At every start the app takes the current ones from the [Android project](https://github.com/BeliVukOF/BalkanRadio), so change them there.
+`stations/` and `now_playing.json` here are the built-in copies; keep them the same as in the Android project.
 
 ## License
 
