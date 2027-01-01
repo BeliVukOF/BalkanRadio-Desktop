@@ -2,7 +2,7 @@
 use crate::audio::{self, MediaCommand, PlayState, Player};
 use crate::keys::{self, Dir, Filter, Focus};
 use crate::l10n::L10n;
-use crate::now_playing;
+use crate::now_playing::TitleSources;
 use crate::prefs::{self, Prefs};
 use crate::stations::{self, Station, REGIONS};
 use crate::theme::{Design, Theme};
@@ -93,6 +93,7 @@ enum Msg {
         url: String,
         title: Option<String>,
     },
+    TitleSources(TitleSources),
     SaveFailed,
     UpdateChecked {
         result: Result<Option<Update>, ()>,
@@ -129,6 +130,7 @@ pub struct App {
     pub current: Option<Station>,
     /// Song title and the egui time it arrived, which restarts the ticker.
     pub title: Option<(String, f64)>,
+    title_sources: TitleSources,
     /// Dropping the sender ends the polling thread.
     title_poll: Option<(String, Sender<()>)>,
     pub tab: Tab,
@@ -202,6 +204,7 @@ impl App {
             selected: current.as_ref().map(|s| s.stream_url.clone()),
             current,
             title: None,
+            title_sources: TitleSources::load(),
             title_poll: None,
             tab: Tab::Stations,
             list_tab: Tab::Stations,
@@ -325,6 +328,23 @@ impl App {
             });
             ctx.request_repaint();
         });
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            if let Some(sources) = TitleSources::download() {
+                let _ = tx.send(Msg::TitleSources(sources));
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn set_title(&mut self, title: Option<String>) {
+        if title.as_ref() == self.title.as_ref().map(|(t, _)| t) {
+            return;
+        }
+        if let Some(player) = &self.player {
+            player.set_title(title.as_deref());
+        }
+        self.title = title.map(|t| (t, self.ctx.input(|i| i.time)));
     }
 
     /// The silent check at startup reports only an update the user has not put off.
@@ -705,13 +725,14 @@ impl App {
                     }
                 }
                 Msg::Title { url, title } => {
-                    let wanted = self.title_poll.as_ref().is_some_and(|(u, _)| *u == url);
-                    if wanted && title.as_ref() != self.title.as_ref().map(|(t, _)| t) {
-                        if let Some(player) = &self.player {
-                            player.set_title(title.as_deref());
-                        }
-                        self.title = title.map(|t| (t, self.ctx.input(|i| i.time)));
+                    if self.title_poll.as_ref().is_some_and(|(u, _)| *u == url) {
+                        self.set_title(title);
                     }
+                }
+                Msg::TitleSources(sources) => {
+                    self.title_sources = sources;
+                    // The station that is playing may have a new address.
+                    self.title_poll = None;
                 }
                 Msg::SaveFailed => self.say("msgStorageError"),
                 Msg::UpdateChecked { result, manual } => self.update_checked(result, manual),
@@ -724,6 +745,7 @@ impl App {
         if let Some(player) = &self.player {
             let commands: Vec<_> = std::iter::from_fn(|| player.take_command()).collect();
             let state = player.state();
+            let stream_title = player.take_stream_title();
             if state == PlayState::Error && self.state != PlayState::Error {
                 self.say(if self.was_playing {
                     "msgPlaybackInterrupted"
@@ -733,6 +755,13 @@ impl App {
             }
             self.was_playing |= state == PlayState::Playing;
             self.state = state;
+            // Stations with an address of their own get their title from there.
+            let playing = self.current.as_ref().map(|s| s.stream_url.as_str());
+            if let (Some(raw), Some(url)) = (stream_title, playing) {
+                if !self.title_sources.is_polled(url) {
+                    self.set_title(self.title_sources.song_in_stream(url, &raw));
+                }
+            }
             for command in commands {
                 self.apply(Action::Step(match command {
                     MediaCommand::Next => 1,
@@ -763,7 +792,7 @@ impl App {
             .current
             .as_ref()
             .filter(|_| self.player.is_some() && self.is_active())
-            .filter(|s| now_playing::supports_title(&s.stream_url))
+            .filter(|s| self.title_sources.is_polled(&s.stream_url))
             .map(|s| s.stream_url.clone());
         if self.title_poll.as_ref().map(|(url, _)| url) == wanted.as_ref() {
             return;
@@ -771,13 +800,16 @@ impl App {
         self.title_poll = wanted.map(|url| {
             let (stop, stopped) = mpsc::channel();
             let (tx, ctx, station) = (self.tx.clone(), self.ctx.clone(), url.clone());
+            let sources = self.title_sources.clone();
             thread::spawn(move || loop {
-                let title = now_playing::fetch(&station);
-                let _ = tx.send(Msg::Title {
-                    url: station.clone(),
-                    title,
-                });
-                ctx.request_repaint();
+                // A failed request keeps the last title.
+                if let Ok(title) = sources.fetch(&station) {
+                    let _ = tx.send(Msg::Title {
+                        url: station.clone(),
+                        title,
+                    });
+                    ctx.request_repaint();
+                }
                 if stopped.recv_timeout(TITLE_POLL) != Err(RecvTimeoutError::Timeout) {
                     break;
                 }

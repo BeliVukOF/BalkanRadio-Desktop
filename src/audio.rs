@@ -64,6 +64,8 @@ enum Msg {
     Volume(f32),
     Muted(bool),
     Title(Option<String>),
+    /// Text inside the stream of the numbered open(), whose sound is about to play.
+    StreamTitle(u64, String),
     /// A connection made for the numbered open(); None leaves the address to Windows.
     Connected(u64, Option<(MediaSource, Download)>),
     /// The player or its source changed state.
@@ -83,6 +85,8 @@ struct Shared {
     /// one, so a station the user already left cannot touch the state.
     request: u64,
     commands: VecDeque<MediaCommand>,
+    /// Latest text inside the stream of this request, until the UI takes it.
+    stream_title: Option<String>,
     /// Since when the worker has been inside one step; None while it waits for messages.
     busy_since: Option<Instant>,
 }
@@ -110,12 +114,14 @@ pub struct Player {
 }
 
 impl Player {
-    /// `wake` runs on a media thread whenever state() or take_command() may have changed.
+    /// `wake` runs on a media thread whenever state(), take_command() or take_stream_title() may
+    /// have changed.
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Result<Self> {
         let shared = Arc::new(Mutex::new(Shared {
             state: PlayState::Stopped,
             request: 0,
             commands: VecDeque::new(),
+            stream_title: None,
             busy_since: Some(Instant::now()),
         }));
         let (tx, rx) = channel();
@@ -172,11 +178,17 @@ impl Player {
     pub fn take_command(&self) -> Option<MediaCommand> {
         lock(&self.shared).commands.pop_front()
     }
+    /// What the station says it plays, as sent: an empty text, an advertisement or a song.
+    pub fn take_stream_title(&self) -> Option<String> {
+        lock(&self.shared).stream_title.take()
+    }
 
     fn request(&self, state: PlayState) -> u64 {
         let mut shared = lock(&self.shared);
         shared.request += 1;
         shared.state = state;
+        // It belongs to the station before.
+        shared.stream_title = None;
         shared.request
     }
 
@@ -422,6 +434,14 @@ impl Worker {
                     let _ = self.describe(&source.item);
                 }
             }
+            Msg::StreamTitle(connection, title) => {
+                let mut shared = lock(&self.shared);
+                if connection == self.connection && shared.request == self.request {
+                    shared.stream_title = Some(title);
+                    drop(shared);
+                    (self.wake)();
+                }
+            }
             Msg::Connected(connection, live) => {
                 // Dropping a late one ends its download.
                 if connection == self.connection && !self.idle() {
@@ -526,7 +546,11 @@ impl Worker {
         }
         let (url, connection, tx) = (url.to_owned(), self.connection, self.tx.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(Msg::Connected(connection, live::open(&url).ok()));
+            let titles = tx.clone();
+            let on_title = Box::new(move |title| {
+                let _ = titles.send(Msg::StreamTitle(connection, title));
+            });
+            let _ = tx.send(Msg::Connected(connection, live::open(&url, on_title).ok()));
         });
     }
 
@@ -971,6 +995,7 @@ mod tests {
                 state,
                 request: 1,
                 commands,
+                stream_title: None,
                 busy_since,
             };
             shared.visible_state()
