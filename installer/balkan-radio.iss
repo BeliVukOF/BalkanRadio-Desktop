@@ -55,6 +55,8 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#ExeName}"; AppUserModelID: 
 
 [Run]
 Filename: "{app}\{#ExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; An update started by the app opens the new version again, without administrator rights.
+Filename: "{app}\{#ExeName}"; Flags: nowait runasoriginaluser; Check: StartedByApp
 
 [Code]
 function InitializeSetup: Boolean;
@@ -64,7 +66,7 @@ begin
   Result := True;
 end;
 
-{ The uninstaller has no Restart Manager. Matching by path leaves other copies of the app alone. }
+{ For the uninstaller, which has no Restart Manager, and for updates. Matching by path leaves other copies of the app alone. }
 procedure CloseRunningApp;
 var
   Path, Args: String;
@@ -90,6 +92,24 @@ begin
       Exec(ExpandConstant('{sys}\taskkill.exe'), Args, '', SW_HIDE, ewWaitUntilTerminated, Code);
     end;
     Sleep(300);
+  end;
+end;
+
+function StartedByApp: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
+
+{ Closes the app the normal way, so the sound fades and the window size is saved. Setup's own
+  check still handles whatever stays open. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if StartedByApp then
+  try
+    CloseRunningApp;
+  except
+    Log('Could not close the app: ' + GetExceptionMessage);
   end;
 end;
 

@@ -26,6 +26,10 @@ use windows::Media::Playback::{
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 /// Waits before the automatic reconnects of a stream that dropped.
 const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(5)];
+/// Long enough to hear, short enough that the buttons still feel immediate.
+const FADE_IN: Duration = Duration::from_millis(900);
+pub const FADE_OUT: Duration = Duration::from_millis(450);
+const FADE_STEP: Duration = Duration::from_millis(15);
 /// Skipping quickly through stations opens at most one stream per this time.
 const OPEN_GAP: Duration = Duration::from_secs(1);
 /// A Windows media call that takes longer counts as hung.
@@ -69,6 +73,8 @@ enum Msg {
     Quit,
     #[cfg(test)]
     Position(Sender<Duration>),
+    #[cfg(test)]
+    Level(Sender<f64>),
 }
 
 struct Shared {
@@ -274,6 +280,25 @@ enum Timer {
     Open,
 }
 
+/// A running change of the level between silence (0.0) and the user's volume (1.0).
+#[derive(Clone, Copy)]
+struct Fade {
+    from: f32,
+    to: f32,
+    start: Instant,
+    length: Duration,
+    /// Release the stream once silent; otherwise it is only paused.
+    unload: bool,
+}
+
+impl Fade {
+    fn level(&self, now: Instant) -> f32 {
+        let done = now.saturating_duration_since(self.start).as_secs_f32();
+        let part = (done / self.length.as_secs_f32().max(0.001)).min(1.0);
+        self.from + (self.to - self.from) * part
+    }
+}
+
 struct Worker {
     player: MediaPlayer,
     shared: Arc<Mutex<Shared>>,
@@ -297,6 +322,10 @@ struct Worker {
     has_played: bool,
     retries: usize,
     timer: Option<(Instant, Timer)>,
+    /// The user's volume; the player gets it multiplied by the fade.
+    volume: f32,
+    level: f32,
+    fade: Option<Fade>,
 }
 
 impl Worker {
@@ -323,24 +352,33 @@ impl Worker {
             has_played: false,
             retries: 0,
             timer: None,
+            volume: 1.0,
+            level: 0.0,
+            fade: None,
         }
     }
 
     fn run(mut self, rx: Receiver<Msg>) {
         loop {
             lock(&self.shared).busy_since = None;
-            let msg = match self.timer {
-                Some((at, _)) => rx.recv_timeout(at.saturating_duration_since(Instant::now())),
+            let timer = self.timer.map(|(at, _)| at);
+            let step = self.fade.map(|_| Instant::now() + FADE_STEP);
+            let msg = match timer.into_iter().chain(step).min() {
+                Some(at) => rx.recv_timeout(at.saturating_duration_since(Instant::now())),
                 None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             lock(&self.shared).busy_since = Some(Instant::now());
             match msg {
                 Ok(Msg::Quit) | Err(RecvTimeoutError::Disconnected) => break,
                 Ok(msg) => self.handle(msg),
-                Err(RecvTimeoutError::Timeout) => match self.timer.take() {
-                    Some((_, Timer::Open)) => self.open(),
-                    _ => self.fail(),
-                },
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            self.step_fade();
+            if let Some((_, timer)) = self.timer.take_if(|(at, _)| *at <= Instant::now()) {
+                match timer {
+                    Timer::Open => self.open(),
+                    Timer::GiveUp => self.fail(),
+                }
             }
         }
         self.unload();
@@ -358,8 +396,9 @@ impl Worker {
             Msg::Stop(request) => {
                 self.request = request;
                 self.station = None;
-                self.unload();
+                self.timer = None;
                 self.publish(PlayState::Stopped);
+                self.fade_out(true);
             }
             Msg::Toggle => match self.state {
                 PlayState::Paused | PlayState::Error => self.start(),
@@ -371,7 +410,8 @@ impl Worker {
             Msg::Resume => {}
             Msg::Pause => self.pause(),
             Msg::Volume(volume) => {
-                let _ = self.player.SetVolume(f64::from(volume.clamp(0.0, 1.0)));
+                self.volume = volume.clamp(0.0, 1.0);
+                self.set_level(self.level);
             }
             Msg::Muted(muted) => {
                 let _ = self.player.SetIsMuted(muted);
@@ -404,7 +444,48 @@ impl Worker {
                 let position = self.player.PlaybackSession().and_then(|s| s.Position());
                 let _ = reply.send(position.map_or(Duration::ZERO, Into::into));
             }
+            #[cfg(test)]
+            Msg::Level(reply) => {
+                let _ = reply.send(self.player.Volume().unwrap_or(-1.0));
+            }
         }
+    }
+
+    fn set_level(&mut self, level: f32) {
+        self.level = level;
+        // Squared, because the ear hears a straight line as a late, sudden change.
+        let _ = self.player.SetVolume(f64::from(self.volume * level * level));
+    }
+
+    fn step_fade(&mut self) {
+        let Some(fade) = self.fade else { return };
+        let level = fade.level(Instant::now());
+        self.set_level(level);
+        if level == fade.to {
+            self.fade = None;
+            if fade.unload {
+                self.unload();
+            } else if fade.to == 0.0 {
+                let _ = self.player.Pause();
+            }
+        }
+    }
+
+    /// Ends in silence with the player paused, or the stream released. Returns when that is.
+    fn fade_out(&mut self, unload: bool) -> Instant {
+        // Nothing is heard before the stream plays, so there is nothing to wait for.
+        let audible = self.playing_since.is_some() && self.volume > 0.0;
+        let from = if audible { self.level } else { 0.0 };
+        let (start, length) = (Instant::now(), FADE_OUT.mul_f32(from));
+        self.fade = Some(Fade {
+            from,
+            to: 0.0,
+            start,
+            length,
+            unload,
+        });
+        self.step_fade();
+        start + length
     }
 
     /// Opens the station on behalf of the user, with all reconnects available again.
@@ -415,13 +496,13 @@ impl Worker {
         self.has_played = false;
         self.retries = 0;
         self.publish(PlayState::Opening);
-        let next = self.opened_at.map(|at| at + OPEN_GAP);
-        match next.filter(|at| *at > Instant::now()) {
-            Some(at) => {
-                let _ = self.player.Pause();
-                self.timer = Some((at, Timer::Open));
-            }
-            None => self.open(),
+        // The previous station fades first.
+        let silent = self.fade_out(false);
+        let next = self.opened_at.map_or(silent, |at| silent.max(at + OPEN_GAP));
+        if next > Instant::now() {
+            self.timer = Some((next, Timer::Open));
+        } else {
+            self.open();
         }
     }
 
@@ -432,6 +513,8 @@ impl Worker {
 
     fn open(&mut self) {
         let _ = self.player.Pause();
+        self.fade = None;
+        self.set_level(0.0);
         self.old = self.source.take().or(self.old.take());
         self.connection += 1;
         self.playing_since = None;
@@ -509,6 +592,7 @@ impl Worker {
 
     fn unload(&mut self) {
         self.timer = None;
+        self.fade = None;
         self.playing_since = None;
         let _ = self.player.SetSource(None::<&IMediaPlaybackSource>);
         let _ = self.show_overlay(false);
@@ -523,8 +607,8 @@ impl Worker {
             PlayState::Opening | PlayState::Buffering | PlayState::Playing
         ) {
             self.timer = None;
-            let _ = self.player.Pause();
             self.publish(PlayState::Paused);
+            self.fade_out(false);
         }
     }
 
@@ -560,7 +644,17 @@ impl Worker {
         {
             Ok(MediaPlaybackState::Playing) => {
                 self.has_played = true;
-                self.playing_since.get_or_insert_with(Instant::now);
+                if self.playing_since.is_none() {
+                    let start = Instant::now();
+                    self.playing_since = Some(start);
+                    self.fade = Some(Fade {
+                        from: 0.0,
+                        to: 1.0,
+                        start,
+                        length: FADE_IN,
+                        unload: false,
+                    });
+                }
                 self.timer = None;
                 self.publish(PlayState::Playing);
             }
@@ -693,6 +787,59 @@ mod tests {
         });
     }
 
+    /// Samples what the real player is told, every 50 ms.
+    fn levels(player: &Player, time: Duration) -> Vec<f64> {
+        let start = Instant::now();
+        let mut levels = vec![];
+        while start.elapsed() < time {
+            let (tx, rx) = channel();
+            player.send(Msg::Level(tx));
+            levels.push(rx.recv().unwrap());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        println!("{levels:.2?}");
+        levels
+    }
+
+    #[test]
+    #[ignore = "network and audio device"]
+    fn fades_on_start_switch_pause_and_stop() {
+        let second = Duration::from_millis(1300);
+        let player = Player::new(|| {}).unwrap();
+        player.set_muted(true);
+        player.set_volume(0.5);
+        let rises = || {
+            wait(&player, PlayState::Playing, 35);
+            let up = levels(&player, second);
+            assert!(up[0] < 0.1 && up.is_sorted() && *up.last().unwrap() == 0.5);
+        };
+        let falls = || {
+            let down = levels(&player, FADE_OUT + Duration::from_millis(150));
+            assert!(down[0] > 0.3 && down.is_sorted_by(|a, b| a >= b));
+            assert!(down.iter().any(|l| (0.05..0.3).contains(l)) && *down.last().unwrap() == 0.0);
+        };
+        player.play(&station(MP3));
+        rises();
+        player.toggle();
+        falls();
+        assert_eq!(player.state(), PlayState::Paused);
+        player.toggle();
+        rises();
+        player.play(&station(AAC));
+        falls();
+        rises();
+        player.stop();
+        assert_eq!(player.state(), PlayState::Stopped);
+        falls();
+        // Played again while the last station still fades: it must start, not be released.
+        player.play(&station(MP3));
+        rises();
+        player.stop();
+        player.play(&station(MP3));
+        rises();
+        assert_advances(&player);
+    }
+
     #[test]
     #[ignore = "network and audio device"]
     fn stop_toggle_and_switch() {
@@ -788,6 +935,31 @@ mod tests {
         let total = connections.load(Ordering::Relaxed);
         println!("{kind}: {total} connections");
         assert!(total >= 3);
+    }
+
+    #[test]
+    fn fades_reach_their_end_and_reverse_smoothly() {
+        let start = Instant::now();
+        let fade = |from, to| Fade {
+            from,
+            to,
+            start,
+            length: FADE_IN,
+            unload: false,
+        };
+        let up = fade(0.0, 1.0);
+        assert_eq!(up.level(start), 0.0);
+        assert!((up.level(start + FADE_IN / 2) - 0.5).abs() < 0.01);
+        assert_eq!(up.level(start + FADE_IN * 2), 1.0);
+        // Stopped halfway: continues down from where it was.
+        let down = fade(0.5, 0.0);
+        assert_eq!(down.level(start), 0.5);
+        assert_eq!(down.level(start + FADE_IN), 0.0);
+        let none = Fade {
+            length: Duration::ZERO,
+            ..fade(0.0, 0.0)
+        };
+        assert_eq!(none.level(start), 0.0);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Debug builds only: silent, off-screen app in a given state that saves a screenshot and quits.
 //! BALKAN_RADIO_SHOT=out.png BALKAN_RADIO_STATE="current=Radio S1,playing,keys=F1" balkan-radio
-use crate::app::{App, Overlay, Tab};
+use crate::app::{App, Overlay, Tab, UpdateState};
+use crate::update::Update;
 use crate::audio::PlayState;
 use eframe::egui::{self, Event, Key, Modifiers, ViewportCommand};
 use eframe::icon_data::IconDataExt;
@@ -42,6 +43,13 @@ pub fn app(ctx: &egui::Context) -> App {
             "now" => app.player_open = true,
             "regions" => app.tab = Tab::Regions,
             "settings" => app.tab = Tab::Settings,
+            "update" => {
+                app.update = Some(Update::for_test("9.9.9"));
+                app.overlay = Some(Overlay::Update);
+                if let Ok(percent) = value.parse() {
+                    app.update_state = UpdateState::Downloading(percent);
+                }
+            }
             "privacy" => app.overlay = Some(Overlay::Privacy),
             "timer" => app.sleep = Some(Instant::now() + Duration::from_secs(2700)),
             "toast" => {

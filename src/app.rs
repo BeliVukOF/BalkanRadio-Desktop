@@ -1,13 +1,15 @@
 //! Application state. Views and shortcuts both produce `Action`s; only `apply` changes state.
-use crate::audio::{MediaCommand, PlayState, Player};
+use crate::audio::{self, MediaCommand, PlayState, Player};
 use crate::keys::{self, Dir, Filter, Focus};
 use crate::l10n::L10n;
 use crate::now_playing;
 use crate::prefs::{self, Prefs};
 use crate::stations::{self, Station, REGIONS};
 use crate::theme::{Design, Theme};
+use crate::update::{self, Update};
 use eframe::egui::{self, Event, FocusDirection, Id, Key, ViewportCommand};
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -26,6 +28,17 @@ pub enum Overlay {
     Sleep,
     Privacy,
     Terms,
+    Update,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum UpdateState {
+    Idle,
+    Checking,
+    /// Percent.
+    Downloading(u8),
+    /// The verified installer.
+    Ready(PathBuf),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -64,6 +77,9 @@ pub enum Action {
     AutoOpen(bool),
     StopX(bool),
     Refresh,
+    CheckUpdate,
+    InstallUpdate,
+    SkipUpdate,
     Fullscreen,
 }
 
@@ -78,6 +94,12 @@ enum Msg {
         title: Option<String>,
     },
     SaveFailed,
+    UpdateChecked {
+        result: Result<Option<Update>, ()>,
+        manual: bool,
+    },
+    UpdateProgress(u8),
+    UpdateDownloaded(Option<PathBuf>),
 }
 
 pub fn search_id() -> Id {
@@ -123,6 +145,10 @@ pub struct App {
     pub muted: bool,
     pub toast: Option<(String, Instant)>,
     pub loading: bool,
+    pub update: Option<Update>,
+    pub update_state: UpdateState,
+    /// When the last fade-out is over.
+    quiet_at: Instant,
     pub state: PlayState,
     /// The current station produced sound, so an error is an interruption.
     was_playing: bool,
@@ -189,6 +215,9 @@ impl App {
             muted: false,
             toast: None,
             loading: false,
+            update: None,
+            update_state: UpdateState::Idle,
+            quiet_at: Instant::now(),
             state: PlayState::Stopped,
             was_playing: false,
             typing: false,
@@ -298,6 +327,71 @@ impl App {
         });
     }
 
+    /// The silent check at startup reports only an update the user has not put off.
+    pub fn check_update(&mut self, manual: bool) {
+        if self.update_state != UpdateState::Idle {
+            return;
+        }
+        self.update_state = UpdateState::Checking;
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            let result = update::check();
+            let _ = tx.send(Msg::UpdateChecked { result, manual });
+            ctx.request_repaint();
+        });
+    }
+
+    fn update_checked(&mut self, result: Result<Option<Update>, ()>, manual: bool) {
+        self.update_state = UpdateState::Idle;
+        match result {
+            Ok(Some(update)) => {
+                let skipped = self.prefs.skipped_update.as_ref() == Some(&update.version);
+                self.update = Some(update);
+                // Never on top of something the user is reading.
+                if manual || (!skipped && self.overlay.is_none()) {
+                    self.overlay = Some(Overlay::Update);
+                }
+            }
+            Ok(None) if manual => self.say("msgUpdateUpToDate"),
+            Err(()) if manual => self.say("msgUpdateFailed"),
+            _ => {}
+        }
+    }
+
+    fn download_update(&mut self) {
+        let Some(update) = self.update.clone() else {
+            return;
+        };
+        self.update_state = UpdateState::Downloading(0);
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            let setup = update::download(&update, |percent| {
+                let _ = tx.send(Msg::UpdateProgress(percent));
+                ctx.request_repaint();
+            });
+            let _ = tx.send(Msg::UpdateDownloaded(setup));
+            ctx.request_repaint();
+        });
+    }
+
+    fn update_downloaded(&mut self, setup: Option<PathBuf>) {
+        match setup {
+            Some(setup) => {
+                self.update_state = UpdateState::Ready(setup);
+                // The installer closes the app, so it starts only while the user waits for it.
+                if self.overlay == Some(Overlay::Update) {
+                    self.apply(Action::InstallUpdate);
+                } else {
+                    self.say("msgUpdateInstalled");
+                }
+            }
+            None => {
+                self.update_state = UpdateState::Idle;
+                self.say("msgUpdateDownloadFailed");
+            }
+        }
+    }
+
     fn play(&mut self, station: Station) {
         self.title = None;
         // A title of the previous station may already be on its way.
@@ -317,6 +411,9 @@ impl App {
     }
 
     fn stop(&mut self) {
+        if self.is_active() {
+            self.quiet_at = Instant::now() + audio::FADE_OUT + Duration::from_millis(50);
+        }
         if let Some(player) = &self.player {
             player.stop();
         }
@@ -557,6 +654,30 @@ impl App {
                 self.save();
             }
             Action::Refresh => self.refresh(true),
+            Action::CheckUpdate => match self.update_state {
+                UpdateState::Checking => {}
+                UpdateState::Idle => self.check_update(true),
+                _ => self.overlay = Some(Overlay::Update),
+            },
+            Action::InstallUpdate => {
+                let failed = match &self.update_state {
+                    UpdateState::Ready(setup) if setup.exists() => !update::install(setup),
+                    UpdateState::Checking | UpdateState::Downloading(_) => false,
+                    // Also when the file was cleaned up in the meantime.
+                    _ => {
+                        self.download_update();
+                        false
+                    }
+                };
+                if failed {
+                    self.say("msgUpdateInstallFailed");
+                }
+            }
+            Action::SkipUpdate => {
+                self.prefs.skipped_update = self.update.as_ref().map(|u| u.version.clone());
+                self.overlay = None;
+                self.save();
+            }
             Action::Fullscreen => {
                 let on = self.ctx.input(|i| i.viewport().fullscreen == Some(true));
                 self.ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!on));
@@ -593,6 +714,11 @@ impl App {
                     }
                 }
                 Msg::SaveFailed => self.say("msgStorageError"),
+                Msg::UpdateChecked { result, manual } => self.update_checked(result, manual),
+                Msg::UpdateProgress(percent) => {
+                    self.update_state = UpdateState::Downloading(percent);
+                }
+                Msg::UpdateDownloaded(setup) => self.update_downloaded(setup),
             }
         }
         if let Some(player) = &self.player {
@@ -775,6 +901,8 @@ impl eframe::App for App {
         if let Some(writer) = self.writer.take() {
             let _ = writer.join();
         }
+        // The process ends right after this, which would cut the sound off.
+        thread::sleep(self.quiet_at.saturating_duration_since(Instant::now()));
     }
 }
 
@@ -795,6 +923,36 @@ mod tests {
         app.save_tx = None;
         press(&mut app, &[]);
         app
+    }
+
+    #[test]
+    fn updates_ask_once_unless_checked_by_hand() {
+        let mut app = app();
+        let update = Update::for_test("9.0.0");
+        app.update_checked(Ok(Some(update.clone())), false);
+        assert_eq!(app.overlay, Some(Overlay::Update));
+        app.apply(Action::SkipUpdate);
+        assert_eq!(app.overlay, None);
+        app.update_checked(Ok(Some(update.clone())), false);
+        assert_eq!(app.overlay, None);
+        app.update_checked(Ok(Some(Update::for_test("9.0.1"))), false);
+        assert_eq!(app.overlay, Some(Overlay::Update));
+        app.overlay = Some(Overlay::Help);
+        app.update_checked(Ok(Some(Update::for_test("9.0.2"))), false);
+        assert_eq!(app.overlay, Some(Overlay::Help));
+        app.update_checked(Ok(Some(update)), true);
+        assert_eq!(app.overlay, Some(Overlay::Update));
+        // Silent at startup, answered when asked.
+        app.update_checked(Err(()), false);
+        assert!(app.toast.is_none());
+        app.update_checked(Ok(None), true);
+        assert!(app.toast.is_some());
+        // The dialog was closed during the download: nothing may start by itself.
+        app.overlay = None;
+        app.update_downloaded(Some("gone.exe".into()));
+        assert_eq!(app.update_state, UpdateState::Ready("gone.exe".into()));
+        app.update_downloaded(None);
+        assert_eq!(app.update_state, UpdateState::Idle);
     }
 
     /// One frame per key, plus the release, as a real keyboard sends them.

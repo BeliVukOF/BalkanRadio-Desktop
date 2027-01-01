@@ -32,7 +32,8 @@
     "keyLightDark": "Light or dark theme",
     "keyFullscreen": "Full screen",
     "keyBack": "Close, clear search or go back",
-    "msgStartFailed": "Balkan Radio could not start. Updating the graphics driver may help."
+    "msgStartFailed": "Balkan Radio could not start. Updating the graphics driver may help.",
+    "msgUpdateDownloadFailed": "The update could not be downloaded. Please try again later."
   },
   "sr": {
     "labelVolume": "Jačina zvuka",
@@ -67,7 +68,8 @@
     "keyLightDark": "Svetla ili tamna tema",
     "keyFullscreen": "Ceo ekran",
     "keyBack": "Zatvori, očisti pretragu ili se vrati",
-    "msgStartFailed": "Balkan Radio nije mogao da se pokrene. Ažuriranje grafičkog drajvera može pomoći."
+    "msgStartFailed": "Balkan Radio nije mogao da se pokrene. Ažuriranje grafičkog drajvera može pomoći.",
+    "msgUpdateDownloadFailed": "Ažuriranje nije preuzeto. Pokušaj ponovo kasnije."
   },
   "bs": {
     "labelVolume": "Jačina zvuka",
@@ -102,7 +104,8 @@
     "keyLightDark": "Svijetla ili tamna tema",
     "keyFullscreen": "Cijeli ekran",
     "keyBack": "Zatvori, očisti pretragu ili se vrati",
-    "msgStartFailed": "Balkan Radio se nije mogao pokrenuti. Ažuriranje grafičkog drajvera može pomoći."
+    "msgStartFailed": "Balkan Radio se nije mogao pokrenuti. Ažuriranje grafičkog drajvera može pomoći.",
+    "msgUpdateDownloadFailed": "Ažuriranje nije preuzeto. Pokušaj ponovo kasnije."
   },
   "hr": {
     "labelVolume": "Glasnoća",
@@ -137,7 +140,8 @@
     "keyLightDark": "Svijetla ili tamna tema",
     "keyFullscreen": "Cijeli zaslon",
     "keyBack": "Zatvori, očisti pretragu ili se vrati",
-    "msgStartFailed": "Balkan Radio nije se mogao pokrenuti. Ažuriranje upravljačkog programa za grafiku može pomoći."
+    "msgStartFailed": "Balkan Radio nije se mogao pokrenuti. Ažuriranje upravljačkog programa za grafiku može pomoći.",
+    "msgUpdateDownloadFailed": "Ažuriranje nije preuzeto. Pokušaj ponovno kasnije."
   },
   "cnr": {
     "labelVolume": "Jačina zvuka",
@@ -172,7 +176,8 @@
     "keyLightDark": "Svijetla ili tamna tema",
     "keyFullscreen": "Cijeli ekran",
     "keyBack": "Zatvori, očisti pretragu ili se vrati",
-    "msgStartFailed": "Balkan Radio nije mogao da se pokrene. Ažuriranje grafičkog drajvera može pomoći."
+    "msgStartFailed": "Balkan Radio nije mogao da se pokrene. Ažuriranje grafičkog drajvera može pomoći.",
+    "msgUpdateDownloadFailed": "Ažuriranje nije preuzeto. Pokušaj ponovo kasnije."
   },
   "mk": {
     "labelVolume": "Јачина на звук",
@@ -207,7 +212,8 @@
     "keyLightDark": "Светла или темна тема",
     "keyFullscreen": "Цел екран",
     "keyBack": "Затвори, исчисти го пребарувањето или врати се",
-    "msgStartFailed": "Balkan Radio не можеше да се стартува. Ажурирањето на графичкиот драјвер може да помогне."
+    "msgStartFailed": "Balkan Radio не можеше да се стартува. Ажурирањето на графичкиот драјвер може да помогне.",
+    "msgUpdateDownloadFailed": "Ажурирањето не е преземено. Обиди се повторно подоцна."
   },
   "sq": {
     "labelVolume": "Volumi",
@@ -242,7 +248,8 @@
     "keyLightDark": "Tema e ndritshme ose e errët",
     "keyFullscreen": "Ekran i plotë",
     "keyBack": "Mbyll, pastro kërkimin ose kthehu",
-    "msgStartFailed": "Balkan Radio nuk mund të nisej. Përditësimi i drajverit grafik mund të ndihmojë."
+    "msgStartFailed": "Balkan Radio nuk mund të nisej. Përditësimi i drajverit grafik mund të ndihmojë.",
+    "msgUpdateDownloadFailed": "Përditësimi nuk u shkarkua. Provo përsëri më vonë."
   },
   "bg": {
     "labelVolume": "Сила на звука",
@@ -277,7 +284,8 @@
     "keyLightDark": "Светла или тъмна тема",
     "keyFullscreen": "Цял екран",
     "keyBack": "Затваряне, изчистване на търсенето или назад",
-    "msgStartFailed": "Balkan Radio не можа да стартира. Актуализирането на графичния драйвер може да помогне."
+    "msgStartFailed": "Balkan Radio не можа да стартира. Актуализирането на графичния драйвер може да помогне.",
+    "msgUpdateDownloadFailed": "Актуализацията не беше изтеглена. Опитай отново по-късно."
   },
   "el": {
     "labelVolume": "Ένταση ήχου",
@@ -312,6 +320,7 @@
     "keyLightDark": "Φωτεινό ή σκούρο θέμα",
     "keyFullscreen": "Πλήρης οθόνη",
     "keyBack": "Κλείσιμο, εκκαθάριση αναζήτησης ή επιστροφή",
-    "msgStartFailed": "Δεν ήταν δυνατή η εκκίνηση του Balkan Radio. Ίσως βοηθήσει η ενημέρωση του προγράμματος οδήγησης γραφικών."
+    "msgStartFailed": "Δεν ήταν δυνατή η εκκίνηση του Balkan Radio. Ίσως βοηθήσει η ενημέρωση του προγράμματος οδήγησης γραφικών.",
+    "msgUpdateDownloadFailed": "Η λήψη της ενημέρωσης απέτυχε. Δοκίμασε ξανά αργότερα."
   }
 }

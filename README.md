@@ -5,6 +5,7 @@ The desktop version of the [Balkan Radio](https://github.com/BeliVukOF/BalkanRad
 - Favorites, search, regions, song names and a sleep timer
 - Four designs (Classic, Modern, Cyberpunk, Abstract), each light and dark
 - The same 9 languages as the Android app
+- Tells you about new versions and installs them when you say so
 - Full keyboard control, including the media keys and the Windows media overlay
 
 ## Install

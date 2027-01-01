@@ -1,5 +1,5 @@
 //! Everything on screen. Views read `App` and push `Action`s; they never change state.
-use crate::app::{card_id, region_id, search_id, Action, App, Overlay, Tab};
+use crate::app::{card_id, region_id, search_id, Action, App, Overlay, Tab, UpdateState};
 use crate::audio::PlayState;
 use crate::draw::{self, Icon};
 use crate::keys;
@@ -1789,6 +1789,21 @@ impl App {
                     out.push(Action::Refresh);
                 }
 
+                self.section(ui, width, l.t("titleUpdate"));
+                let row = self.row_space(ui, width, 62.0, true, true);
+                let about = match (&self.update_state, &self.update) {
+                    (UpdateState::Checking, _) => l.t("stateOpening").to_owned(),
+                    (UpdateState::Downloading(percent), _) => format!("{percent}%"),
+                    (_, Some(update)) => {
+                        l.with("updateAvailableBody", "versionName", &update.version)
+                    }
+                    _ => l.with("aboutVersion", "version", env!("CARGO_PKG_VERSION")),
+                };
+                let label = l.t("labelCheckForUpdate");
+                if self.link_row(ui, row, Icon::Refresh, label, &about) {
+                    out.push(Action::CheckUpdate);
+                }
+
                 self.section(ui, width, l.t("titleLegal"));
                 for (i, (key, overlay)) in [
                     ("privacyPolicy", Overlay::Privacy),
@@ -2051,7 +2066,7 @@ impl App {
         let screen = ctx.content_rect();
         let width = match overlay {
             Overlay::Help => 820.0,
-            Overlay::Sleep => 420.0,
+            Overlay::Sleep | Overlay::Update => 420.0,
             Overlay::Privacy | Overlay::Terms => 620.0,
         };
         let width = f32::min(width, screen.width() - 80.0);
@@ -2073,6 +2088,11 @@ impl App {
                     Overlay::Sleep => "labelSleepTimer",
                     Overlay::Privacy => "privacyPolicy",
                     Overlay::Terms => "termsOfService",
+                    Overlay::Update => match self.update_state {
+                        UpdateState::Downloading(_) => "updateDownloading",
+                        UpdateState::Ready(_) => "msgUpdateInstalled",
+                        _ => "updateAvailableTitle",
+                    },
                 };
                 let (_, head) = ui.allocate_space(vec2(width - 48.0, 48.0));
                 title(
@@ -2104,6 +2124,7 @@ impl App {
                     match overlay {
                         Overlay::Help => self.help(ui),
                         Overlay::Sleep => self.sleep_sheet(ui, out),
+                        Overlay::Update => self.update_sheet(ui, out),
                         Overlay::Privacy | Overlay::Terms => {
                             let body = if overlay == Overlay::Privacy {
                                 "privacyBody"
@@ -2182,6 +2203,55 @@ impl App {
                     0.0,
                 );
             }
+        }
+    }
+
+    fn update_sheet(&self, ui: &mut Ui, out: &mut Out) {
+        let (t, l) = (&self.theme, &self.l10n);
+        let Some(update) = &self.update else { return };
+        let width = ui.available_width();
+        ui.label(
+            RichText::new(l.with("updateAvailableBody", "versionName", &update.version))
+                .font(FontId::proportional(15.0))
+                .color(t.text),
+        );
+        ui.add_space(18.0);
+        if let UpdateState::Downloading(percent) = self.update_state {
+            let (_, row) = ui.allocate_space(vec2(width, 32.0));
+            let bar = Rect::from_center_size(
+                row.center() - vec2(28.0, 0.0),
+                vec2(row.width() - 56.0, 8.0),
+            );
+            let done = bar.with_max_x(bar.left() + bar.width() * f32::from(percent) / 100.0);
+            let p = ui.painter();
+            p.rect_filled(bar, t.radius(4), t.muted.gamma_multiply(0.35));
+            p.rect_filled(done, t.radius(4), t.link);
+            draw::text(
+                p,
+                row,
+                Align2::RIGHT_CENTER,
+                &format!("{percent}%"),
+                FontId::proportional(14.0),
+                t.text,
+                0.0,
+            );
+            return;
+        }
+        let install = match self.update_state {
+            UpdateState::Ready(_) => "updateInstall",
+            _ => "updateNow",
+        };
+        let items = [
+            (l.t(install).to_owned(), true),
+            (l.t("updateLater").to_owned(), false),
+        ];
+        let area = Rect::from_min_size(ui.cursor().min, vec2(width, 0.0));
+        let (clicked, height) = chips(ui, t, area, "update", &items);
+        ui.allocate_space(vec2(width, height));
+        match clicked {
+            Some(0) => out.push(Action::InstallUpdate),
+            Some(_) => out.push(Action::SkipUpdate),
+            None => {}
         }
     }
 

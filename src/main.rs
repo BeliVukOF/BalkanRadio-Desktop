@@ -12,6 +12,7 @@ mod prefs;
 mod shot;
 mod stations;
 mod theme;
+mod update;
 mod view;
 
 use app::App;
@@ -96,6 +97,7 @@ fn run() -> eframe::Result {
             let player = audio::Player::new(move || wake.request_repaint()).ok();
             let mut app = App::new(&cc.egui_ctx, player);
             app.refresh(false);
+            app.check_update(false);
             Ok(Box::new(app))
         }),
     )

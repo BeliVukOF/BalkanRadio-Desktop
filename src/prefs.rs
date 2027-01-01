@@ -28,6 +28,8 @@ pub struct Prefs {
     /// 0.0..=1.0
     pub volume: f32,
     pub last_station: Option<String>,
+    /// "Later" silences this version; a newer one still asks.
+    pub skipped_update: Option<String>,
 }
 
 impl Default for Prefs {
@@ -43,6 +45,7 @@ impl Default for Prefs {
             stop_x: false,
             volume: 0.8,
             last_station: None,
+            skipped_update: None,
         }
     }
 }
