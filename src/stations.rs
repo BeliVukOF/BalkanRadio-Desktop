@@ -147,16 +147,17 @@ fn is_http(url: &str) -> bool {
 }
 
 #[cfg(test)]
+pub fn bundled() -> Vec<Station> {
+    REGIONS
+        .iter()
+        .zip(BUNDLED)
+        .flat_map(|(r, json)| parse(r, json.as_bytes()))
+        .collect()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-
-    fn bundled() -> Vec<Station> {
-        REGIONS
-            .iter()
-            .zip(BUNDLED)
-            .flat_map(|(r, json)| parse(r, json.as_bytes()))
-            .collect()
-    }
 
     #[test]
     fn every_bundled_entry_is_valid() {

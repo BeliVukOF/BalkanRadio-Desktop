@@ -52,7 +52,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 This runs the tests, builds the app and writes the installer to `dist\`. The version number comes from `Cargo.toml`.
 
-`stations/` is the list built into the app. The app also updates its stations from the [Android project](https://github.com/BeliVukOF/BalkanRadio/tree/main/stations), so change stations there.
+`stations/` and `now_playing.json` (where the song names come from) are the lists built into the app. At every start the app takes the current ones from the [Android project](https://github.com/BeliVukOF/BalkanRadio), so change them there.
 
 ## License
 

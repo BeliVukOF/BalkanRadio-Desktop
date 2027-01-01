@@ -23,6 +23,9 @@ const RESERVE: Duration = Duration::from_secs(3);
 const MAX_QUEUED: Duration = Duration::from_secs(60);
 /// Some servers need more than 20 s to answer.
 const ANSWER: Duration = Duration::from_secs(25);
+/// Gets the text of each `StreamTitle`, at the moment its sound is handed to Windows.
+pub type OnTitle = Box<dyn Fn(String) + Send + Sync>;
+
 /// No frame in this much data: not a format we know.
 const MAX_JUNK: usize = 64 * 1024;
 
@@ -108,9 +111,66 @@ fn next_frame(data: &mut Vec<u8>) -> Option<(Frame, Vec<u8>)> {
     None
 }
 
+/// Takes the titles out of a stream that has them: after every `interval` bytes of sound comes
+/// one byte with the length of the text in units of 16, usually 0, and then the text.
+struct Icy<R> {
+    body: R,
+    /// 0 when the server sends sound only.
+    interval: usize,
+    /// Sound left before the next text.
+    left: usize,
+    /// Title that belongs to the sound read next, until someone takes it.
+    title: Option<String>,
+}
+
+impl<R: Read> Icy<R> {
+    fn new(body: R, interval: usize) -> Self {
+        Self {
+            body,
+            interval,
+            left: interval,
+            title: None,
+        }
+    }
+}
+
+impl<R: Read> Read for Icy<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if self.interval == 0 {
+            return self.body.read(buffer);
+        }
+        if self.left == 0 {
+            let mut len = [0];
+            self.body.read_exact(&mut len)?;
+            let mut text = vec![0; usize::from(len[0]) * 16];
+            self.body.read_exact(&mut text)?;
+            self.title = stream_title(&text).or(self.title.take());
+            self.left = self.interval;
+        }
+        let most = buffer.len().min(self.left);
+        let read = self.body.read(&mut buffer[..most])?;
+        self.left -= read;
+        Ok(read)
+    }
+}
+
+/// `StreamTitle='...';StreamUrl='...';` padded with zeros. An empty title counts.
+fn stream_title(text: &[u8]) -> Option<String> {
+    let text = match std::str::from_utf8(text) {
+        Ok(text) => text.to_owned(),
+        // Old servers send Latin-1, whose bytes are the code points.
+        Err(_) => text.iter().map(|b| char::from(*b)).collect(),
+    };
+    let title = text.split_once("StreamTitle='")?.1;
+    Some(title.split_once("';")?.0.to_owned())
+}
+
+/// A frame, its bytes and the title that begins with it.
+type Sound = (Frame, Vec<u8>, Option<String>);
+
 #[derive(Default)]
 struct Queue {
-    frames: VecDeque<(Frame, Vec<u8>)>,
+    frames: VecDeque<Sound>,
     queued: Duration,
     /// Where the next frame handed out belongs.
     position: Duration,
@@ -121,14 +181,18 @@ struct Queue {
     )>,
     ended: bool,
     closed: bool,
+    on_title: Option<OnTitle>,
 }
 
 impl Queue {
     fn deliver(&mut self, request: &MediaStreamSourceSampleRequest) -> Result<()> {
         // Without a sample Windows takes the stream as finished.
-        let Some((frame, bytes)) = self.frames.pop_front() else {
+        let Some((frame, bytes, title)) = self.frames.pop_front() else {
             return Ok(());
         };
+        if let (Some(title), Some(on_title)) = (title, &self.on_title) {
+            on_title(title);
+        }
         let writer = DataWriter::new()?;
         writer.WriteBytes(&bytes)?;
         let sample =
@@ -165,13 +229,12 @@ impl Drop for Download {
 }
 
 /// Blocks until the first frame is in. Err means: let Windows open the address itself.
-pub fn open(url: &str) -> Result<(MediaSource, Download)> {
-    open_within(url, ANSWER)
+pub fn open(url: &str, on_title: OnTitle) -> Result<(MediaSource, Download)> {
+    open_within(url, ANSWER, on_title)
 }
 
 /// `limit` holds for connecting, for the answer and for every silence after it.
-fn open_within(url: &str, limit: Duration) -> Result<(MediaSource, Download)> {
-    let unknown = || Error::from_hresult(HRESULT(0x80004005u32 as i32));
+fn connect(url: &str, limit: Duration) -> Option<Icy<ureq::BodyReader<'static>>> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .tls_config(tls())
         .timeout_connect(Some(limit))
@@ -179,8 +242,20 @@ fn open_within(url: &str, limit: Duration) -> Result<(MediaSource, Download)> {
         .timeout_per_read(Some(limit))
         .build()
         .into();
-    let response = agent.get(url).call().map_err(|_| unknown())?;
-    let mut body = response.into_body().into_reader();
+    let response = agent.get(url).header("Icy-MetaData", "1").call().ok()?;
+    let interval = response
+        .headers()
+        .get("icy-metaint")
+        .and_then(|value| value.to_str().ok()?.trim().parse().ok());
+    Some(Icy::new(
+        response.into_body().into_reader(),
+        interval.unwrap_or(0),
+    ))
+}
+
+fn open_within(url: &str, limit: Duration, on_title: OnTitle) -> Result<(MediaSource, Download)> {
+    let unknown = || Error::from_hresult(HRESULT(0x80004005u32 as i32));
+    let mut body = connect(url, limit).ok_or_else(unknown)?;
     let mut data = vec![];
     let mut chunk = vec![0; 8 * 1024];
     let (started, mut seen) = (Instant::now(), 0);
@@ -211,7 +286,10 @@ fn open_within(url: &str, limit: Duration) -> Result<(MediaSource, Download)> {
     {
         let mut queue = lock(&shared);
         queue.queued = format.duration();
-        queue.frames.push_back(first);
+        queue
+            .frames
+            .push_back((first.0, first.1, body.title.take()));
+        queue.on_title = Some(on_title);
     }
     let source = shared.clone();
     stream.SampleRequested(&TypedEventHandler::new(
@@ -252,7 +330,7 @@ fn open_within(url: &str, limit: Duration) -> Result<(MediaSource, Download)> {
                     return;
                 }
                 queue.queued += frame.duration();
-                queue.frames.push_back((frame, bytes));
+                queue.frames.push_back((frame, bytes, body.title.take()));
                 if let Some((request, deferral)) = queue.waiting.take() {
                     let _ = queue.deliver(&request);
                     drop(queue);
@@ -367,14 +445,93 @@ mod tests {
         // An endless unknown format, and a server that never sends any sound.
         for (body, endless) in [(vec![0; 4096], true), (vec![], false)] {
             let (url, hung_up) = serve(body, endless);
-            assert!(open_within(&url, limit).is_err());
+            assert!(open_within(&url, limit, Box::new(|_| ())).is_err());
             hung_up.recv_timeout(patience).unwrap();
         }
         // Silence in mid-stream ends the connection although the source is still held.
         let (url, hung_up) = serve(frames(MP3, 417, 20), false);
-        let held = open_within(&url, limit).unwrap();
+        let held = open_within(&url, limit, Box::new(|_| ())).unwrap();
         hung_up.recv_timeout(patience).unwrap();
         drop(held);
+    }
+
+    #[test]
+    fn titles_are_taken_out_of_the_sound() {
+        let sound: Vec<u8> = (0..100).collect();
+        let text = |text: &[u8]| {
+            let mut block = vec![text.len().div_ceil(16) as u8];
+            block.extend_from_slice(text);
+            block.resize(1 + usize::from(block[0]) * 16, 0);
+            block
+        };
+        let mut stream = vec![];
+        for (part, title) in sound.chunks(25).zip([
+            &b"StreamTitle='It's - A;B';StreamUrl='';"[..],
+            b"",
+            b"StreamTitle='\xC8a\x9Aa';",
+            b"StreamTitle='';",
+        ]) {
+            stream.extend_from_slice(part);
+            stream.extend(text(title));
+        }
+        for size in [1, 7, 25, 1000] {
+            let mut icy = Icy::new(&stream[..], 25);
+            let (mut heard, mut titles, mut chunk) = (vec![], vec![], vec![0; size]);
+            loop {
+                let read = icy.read(&mut chunk);
+                if let Some(title) = icy.title.take() {
+                    titles.push((heard.len(), title));
+                }
+                match read {
+                    Ok(read) if read > 0 => heard.extend_from_slice(&chunk[..read]),
+                    _ => break,
+                }
+            }
+            assert_eq!(heard, sound);
+            let wanted = [(25, "It's - A;B"), (75, "\u{c8}a\u{9a}a"), (100, "")];
+            assert_eq!(titles, wanted.map(|(at, title)| (at, title.to_owned())));
+        }
+        let mut plain = vec![];
+        Icy::new(&sound[..], 0).read_to_end(&mut plain).unwrap();
+        assert_eq!(plain, sound);
+    }
+
+    /// Reads the title inside every stream that has no address of its own, without playing it.
+    #[test]
+    #[ignore = "network"]
+    fn live_titles_inside_the_streams() {
+        let list = crate::now_playing::TitleSources::load();
+        let read = |url: &str| {
+            let mut icy = connect(url, ANSWER)?;
+            let (start, mut chunk) = (Instant::now(), vec![0; 8 * 1024]);
+            while start.elapsed() < Duration::from_secs(20) {
+                let read = icy.read(&mut chunk).ok()?;
+                // The first one is often empty.
+                if let Some(title) = icy.title.take().filter(|t| !t.is_empty()) {
+                    return Some((list.song_in_stream(url, &title), title));
+                }
+                if icy.interval == 0 || read == 0 {
+                    break;
+                }
+            }
+            None
+        };
+        let stations = crate::stations::bundled();
+        let songs = std::thread::scope(|scope| {
+            let threads: Vec<_> = stations
+                .iter()
+                .filter(|s| !s.stream_url.contains(".m3u8") && !list.is_polled(&s.stream_url))
+                .map(|s| (s, scope.spawn(|| read(&s.stream_url))))
+                .collect();
+            threads
+                .into_iter()
+                .map(|(s, thread)| (s.name.as_str(), thread.join().unwrap()))
+                .inspect(|(name, title)| println!("{name}: {title:?}"))
+                .filter(|(_, title)| title.as_ref().is_some_and(|(song, _)| song.is_some()))
+                .count()
+        });
+        println!("{songs} songs");
+        assert!(songs >= 15);
     }
 
     /// Opens every bundled station without playing it.
@@ -386,7 +543,12 @@ mod tests {
             let threads: Vec<_> = stations
                 .iter()
                 .filter(|s| !s.stream_url.contains(".m3u8"))
-                .map(|s| (s, scope.spawn(|| open(&s.stream_url).is_ok())))
+                .map(|s| {
+                    (
+                        s,
+                        scope.spawn(|| open(&s.stream_url, Box::new(|_| ())).is_ok()),
+                    )
+                })
                 .collect();
             threads
                 .into_iter()
